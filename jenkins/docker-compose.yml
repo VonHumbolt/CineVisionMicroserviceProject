@@ -1,0 +1,33 @@
+# Start:  docker compose -f jenkins/docker-compose.yml up -d --build
+# Stop:   docker compose -f jenkins/docker-compose.yml down
+# Then open http://localhost:8080
+name: cinevision-jenkins
+
+services:
+  jenkins:
+    build: .
+    image: cinevision-jenkins
+    container_name: cinevision-jenkins
+    # Use the laptop's network: a normal container cannot reach the VM.
+    network_mode: host
+    environment:
+      # Only this laptop can open Jenkins, not other machines on the network
+      JENKINS_OPTS: "--httpListenAddress=127.0.0.1 --httpPort=8080"
+      # We have no separate build agents, so close the agent port
+      JENKINS_SLAVE_AGENT_PORT: "-1"
+      JAVA_OPTS: "-Xmx1g"
+    # The laptop's "docker" group, so Jenkins may use the socket.
+    # Find yours with: getent group docker
+    group_add:
+      - "${DOCKER_GID:-973}"
+    # SELinux (Fedora) blocks the Docker socket. Turn its separation off for
+    # this container only. It has no effect on systems without SELinux.
+    security_opt:
+      - label=disable
+    volumes:
+      - jenkins_home:/var/jenkins_home
+      # Gives Jenkins full control of Docker, which is like root on the laptop
+      - /var/run/docker.sock:/var/run/docker.sock
+
+volumes:
+  jenkins_home:

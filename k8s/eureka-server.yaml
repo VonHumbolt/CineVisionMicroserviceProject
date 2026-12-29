@@ -1,0 +1,70 @@
+# Deployment: keeps one copy of eureka-server running
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: eureka-server
+  namespace: cinevision
+spec:
+  replicas: 1
+  # A new version that is not ready after 2 minutes counts as failed
+  progressDeadlineSeconds: 120
+  selector:
+    matchLabels:
+      app: eureka-server
+  template:
+    metadata:
+      labels:
+        app: eureka-server
+    spec:
+      # Kubernetes would add variables like EUREKA_SERVER_PORT, which Spring
+      # could mistake for its own settings
+      enableServiceLinks: false
+      containers:
+        - name: eureka-server
+          # Jenkins replaces IMAGE_TAG with the Git commit ID
+          image: docker.io/baatrox/cinevision-eureka-server:IMAGE_TAG
+          ports:
+            - containerPort: 8761
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: docker
+            - name: SPRING_ZIPKIN_ENABLED
+              value: "false"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          # Every page needs a login, so we only check that the port is open.
+          # Startup: gives Java up to 100 seconds to start
+          startupProbe:
+            tcpSocket:
+              port: 8761
+            periodSeconds: 5
+            failureThreshold: 20
+          # Readiness: traffic is sent only while this passes
+          readinessProbe:
+            tcpSocket:
+              port: 8761
+            periodSeconds: 5
+          # Liveness: the container is restarted if this keeps failing
+          livenessProbe:
+            tcpSocket:
+              port: 8761
+            periodSeconds: 10
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+---
+# Service: a fixed name (eureka-server:8761) inside the cluster
+apiVersion: v1
+kind: Service
+metadata:
+  name: eureka-server
+  namespace: cinevision
+spec:
+  selector:
+    app: eureka-server
+  ports:
+    - port: 8761

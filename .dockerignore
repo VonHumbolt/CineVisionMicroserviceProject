@@ -1,0 +1,5 @@
+# Files that must not be sent to the Docker build
+.git
+.idea
+**/target
+**/node_modules
