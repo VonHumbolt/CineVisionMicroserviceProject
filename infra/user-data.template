@@ -1,0 +1,14 @@
+#cloud-config
+# Read by cloud-init on the VM's first boot. create-vm.sh fills in the SSH key.
+hostname: cinevision-k3s
+users:
+  - name: devops
+    groups: [sudo]
+    shell: /bin/bash
+    # sudo without a password, inside the VM only
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+      - __SSH_PUBLIC_KEY__
+# Only SSH keys can log in, never passwords
+ssh_pwauth: false

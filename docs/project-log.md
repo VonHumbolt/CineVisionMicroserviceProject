@@ -1,0 +1,150 @@
+# Project log: decisions and how things work
+
+This file records what we did, why, and how we checked it. It is the base for the final report.
+We update it after each step. No passwords or private keys belong here, because the repository is public.
+
+## 1. The project in short
+
+We take an existing microservices web app (CineVision) and build a DevOps workflow around it.
+A change pushed to GitHub should be tested, packaged and deployed to Kubernetes automatically.
+
+```
+GitHub <- Jenkins checks for changes (in Docker, on the laptop)
+             | test -> build images -> push
+             v
+          Docker Hub
+             | the cluster downloads the images
+             v
+Jenkins --kubectl--> VM (our simulated cloud): k3s runs the app
+```
+
+## 2. Status
+
+| Step | Status |
+| --- | --- |
+| Java build and runnable JARs | Done |
+| Repo cleanup | Done |
+| `eureka-server` Docker image | Done |
+| VM | Done |
+| k3s on the VM | Next |
+| Jenkins | To do |
+| `eureka-server` goes from push to k3s automatically | To do (main milestone) |
+| PostgreSQL, `movieService`, `api-gateway`, frontend | To do |
+| Real tests, Secrets, health checks, rollback | To do |
+| Report and demo | To do |
+
+## 3. Decisions
+
+### Scope and planning
+
+| Decision | Why |
+| --- | --- |
+| Finish this week, in about 8 hours | Other projects and exams at the same time |
+| Keep the frontend, `api-gateway`, `eureka-server`, `movieService` and PostgreSQL | Enough to browse movies and to show the whole pipeline |
+| Drop `emailService`, Kafka, Zookeeper, Redis, Zipkin, Keycloak and mongo-express | More to run, but no new DevOps skills to show |
+| Drop `userService` and MongoDB too (29 Dec) | Saves time. The pipeline is the same with fewer services |
+
+What we lose: login, registration and ticket purchase will not work. The code of the dropped services stays in the repository.
+
+### Tools
+
+| Decision | Why |
+| --- | --- |
+| Jenkins on the laptop, no GitHub Actions | Required by the teacher |
+| Jenkins polls GitHub | GitHub cannot reach a laptop to send webhooks |
+| Docker Hub for images, tagged with the Git commit ID | We always know which code is running, and can go back to an older version |
+| k3s on a single VM | Real Kubernetes, but light enough for a laptop |
+| Jenkins outside the VM | Like a real setup: the pipeline tool and the servers are separate |
+
+## 4. What we did
+
+### 4.1 Java build
+
+- **Problem:** JDK 17 was not installed. `eureka-server` and `emailService` ask for Java 1.7 as their language level. JDK 17 still accepts that with a warning, but JDK 20 and later do not.
+- **Decision:** build in a Docker container with Maven and JDK 17. Nothing to install, and Jenkins will build the same way.
+- **Result:** all 5 modules compile without code changes.
+- **Problem:** the JARs contained only our own classes, so `java -jar` could not start them.
+- **Fix:** we added the Spring Boot plugin's `repackage` step. It puts all libraries inside the JAR.
+- **Check:** the JARs grew from 5-91 KB to 62-96 MB, and `eureka-server` started from its JAR.
+
+### 4.2 Repo cleanup
+
+- We stopped tracking 119 compiled files under `target/`. Build output can be recreated from the source, and committed copies go out of date.
+- We added `.gitattributes`, so text files use LF line endings on every machine. Windows line endings (CRLF) break shell scripts in Linux containers.
+
+### 4.3 Docker image for `eureka-server`
+
+`eureka-server` is the address book of the app: services register there, and the gateway uses it to find them.
+
+| Choice in the Dockerfile | Why |
+| --- | --- |
+| Two stages (multi-stage build) | Maven and the source code stay in the first stage. The final image has only Java and the JAR |
+| Cache mount for Maven | Libraries are not downloaded again for every build |
+| Runs as user `10001`, not root | An attacker who breaks into the app does not get root in the container |
+| Java may use 75% of the memory limit | The default is 25%, which wastes most of the container's memory |
+| `.dockerignore` | Keeps `.git`, `target/` and `node_modules` out of the build |
+
+Checks, with a 512 MB memory limit:
+
+| Check | Result |
+| --- | --- |
+| Startup | About 7 seconds, 225 MB of memory used |
+| Request without login | `401`, as expected |
+| Request with login | `200` |
+| First build / rebuild after a code change | 58 s with downloads / 10 s |
+
+### 4.4 The VM (our simulated cloud)
+
+| Setting | Value |
+| --- | --- |
+| Name | `cinevision-k3s` |
+| System | Ubuntu Server 24.04 LTS |
+| Size | 4 vCPUs, 6 GB RAM, disk of up to 50 GB |
+| Fixed IP | `192.168.122.50` |
+| User | `devops`, SSH key only |
+
+- **Cloud image instead of the installer ISO:** Ubuntu is already installed in it, and a **cloud-init** file sets the user, SSH key and hostname on first boot. Cloud providers create servers the same way.
+- **Infrastructure as code:** `infra/create-vm.sh` and `infra/user-data.template` describe the whole VM, so we can create it again with one command.
+- **Fixed IP:** Jenkins and `kubectl` need an address that never changes. We reserved it in libvirt's network for the VM's MAC address.
+- **`sudo` without a password** works inside the VM only. It has no effect on the laptop.
+- **Checks:** SSH works, the VM has the right size and IP, and it can reach the k3s site and Docker Hub.
+
+## 5. Known problems
+
+| Problem | Plan |
+| --- | --- |
+| The Eureka username and password are written in `SecurityConfig.java` | Read them from environment variables, filled by a Kubernetes Secret |
+| Other passwords and keys were committed in the past | Use new values. The old ones stay visible in Git history |
+| Maven reports "Tests run: 0": the placeholder tests use JUnit 4, but Maven runs JUnit 5 | Write at least one real test |
+| Frontend: fixed `localhost:8080` address, lint warnings that fail the Jenkins build, broken test | Fix before building its image |
+| No movies in the database | Write a seed script |
+
+## 6. Useful commands
+
+Run them from the repository root.
+
+```bash
+# Build and run the eureka-server image, then open http://localhost:8761
+docker build -f eureka-server/Dockerfile -t cinevision-eureka-server .
+docker run --rm -p 8761:8761 -e SPRING_PROFILES_ACTIVE=docker \
+  -e SPRING_ZIPKIN_ENABLED=false cinevision-eureka-server
+
+# Create the VM (needs KVM/libvirt on Linux)
+./infra/create-vm.sh
+
+# Connect to the VM, start it, shut it down
+ssh -i ~/.ssh/cinevision_vm devops@192.168.122.50
+virsh -c qemu:///system start cinevision-k3s
+virsh -c qemu:///system shutdown cinevision-k3s
+```
+
+## 7. Short glossary
+
+| Word | Meaning |
+| --- | --- |
+| CI/CD | Testing, building and deploying every change automatically |
+| Image / container | A packaged app / a running copy of it |
+| Kubernetes, k3s | Runs containers, restarts them and updates them / a light version of Kubernetes |
+| Pipeline | The list of steps Jenkins runs for each change |
+| Rollback | Going back to the previous working version |
+| Secret | A Kubernetes object that holds passwords outside the code |
