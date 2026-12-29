@@ -1,0 +1,3 @@
+# Store and check out text files with LF, also on Windows.
+# CRLF line endings break shell scripts inside Linux containers.
+* text=auto eol=lf
