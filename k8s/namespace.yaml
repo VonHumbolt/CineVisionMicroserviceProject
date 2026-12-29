@@ -1,0 +1,5 @@
+# Keeps everything of our app together, apart from the system pods
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cinevision

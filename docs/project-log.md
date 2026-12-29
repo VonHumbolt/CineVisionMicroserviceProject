@@ -28,7 +28,8 @@ Jenkins --kubectl--> VM (our simulated cloud): k3s runs the app
 | VM | Done |
 | k3s on the VM | Done |
 | Jenkins installed | Done |
-| Jenkins accounts and credentials | Next |
+| `Jenkinsfile` and Kubernetes files for `eureka-server` | Written, commands tested by hand |
+| Jenkins accounts, credentials and first run | Next |
 | `eureka-server` goes from push to k3s automatically | To do (main milestone) |
 | PostgreSQL, `movieService`, `api-gateway`, frontend | To do |
 | Real tests, Secrets, health checks, rollback | To do |
@@ -139,6 +140,33 @@ Checks, with a 512 MB memory limit:
 
 - **Risk we accept:** access to the Docker socket is like having root on the laptop. So Jenkins stays private, and it must never build pull requests from forks, because that would run strangers' code.
 - **Checks:** from inside Jenkins we built the `eureka-server` image and listed the cluster's node. The page opens on `localhost`, and not through the laptop's network address.
+
+### 4.8 Pipeline and Kubernetes files
+
+The `Jenkinsfile` in the repository describes the pipeline:
+
+| Stage | Runs on | What it does |
+| --- | --- | --- |
+| Test | Every branch | Runs the first stage of the Dockerfile: compile and tests |
+| Build image | Every branch | Builds the final image, tagged with the Git commit ID |
+| Push image | `main` only | Uploads the image to Docker Hub |
+| Deploy | `main` only | Gives the new version to Kubernetes with `kubectl apply` |
+| Verify | `main` only | Waits until the new version is ready, then sends it a real request (smoke test). If either fails, it rolls back |
+
+| Decision | Why |
+| --- | --- |
+| Only `main` is pushed and deployed | Branches are checked, but unfinished work never reaches the cluster |
+| The rollback belongs to the Verify stage only | If an earlier stage fails, nothing new is running. A rollback would replace a good version with an older one |
+| The smoke test expects `401` | Eureka asks for a login on every page, so `401` proves that it is up and protected |
+| Three health checks (probes) | Startup gives Java time to start, readiness controls traffic, liveness restarts a stuck container |
+| Memory limit of 512 MB | One service cannot use up the whole VM |
+
+**Checks on the cluster, by hand:** the good version started and passed the smoke test. We then deployed an image that does not exist: the old version kept answering, and the rollback restored it.
+
+**Limits to know:**
+
+- A rollback changes the cluster, not Git. `main` still has the broken code, so it must be fixed or reverted.
+- The very first deployment has no previous version to go back to.
 
 ## 5. Known problems
 
