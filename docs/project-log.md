@@ -26,8 +26,8 @@ Jenkins --kubectl--> VM (our simulated cloud): k3s runs the app
 | Repo cleanup | Done |
 | `eureka-server` Docker image | Done |
 | VM | Done |
-| k3s on the VM | Next |
-| Jenkins | To do |
+| k3s on the VM | Done |
+| Jenkins | Next |
 | `eureka-server` goes from push to k3s automatically | To do (main milestone) |
 | PostgreSQL, `movieService`, `api-gateway`, frontend | To do |
 | Real tests, Secrets, health checks, rollback | To do |
@@ -109,6 +109,20 @@ Checks, with a 512 MB memory limit:
 - **`sudo` without a password** works inside the VM only. It has no effect on the laptop.
 - **Checks:** SSH works, the VM has the right size and IP, and it can reach the k3s site and Docker Hub.
 
+### 4.5 k3s (our Kubernetes cluster)
+
+- `infra/install-k3s.sh` installs a pinned version, `v1.37.4+k3s1`, so a new install gives the same result.
+- k3s also brings **Traefik**, which receives web traffic and sends it to the right service.
+- **Access file (kubeconfig):** `kubectl` uses it to find the cluster and log in. The script copies it to `~/.kube/cinevision.yaml` and replaces `127.0.0.1` with the VM's IP. It gives full control of the cluster, so it is never committed.
+- **Checks:** the node is ready, all system pods run, and we opened a test nginx app from the laptop, then removed it.
+- **Problem:** a normal Docker container on the laptop cannot connect to the VM (connection refused at once). The likely cause is libvirt's NAT network, which blocks new connections coming from other networks, such as Docker's.
+- **Decision:** the Jenkins container will use the laptop's own network (`--network host`). We tested that this reaches the cluster, and it needs no firewall change. Jenkins must then listen on `127.0.0.1` only, so other machines on the Wi-Fi cannot open it.
+
+### 4.6 VM accounts
+
+- `devops` and `root` have no password. `devops` logs in with the SSH key, and `sudo -i` gives a root shell.
+- **Why:** a password that does not exist cannot be guessed or leaked.
+
 ## 5. Known problems
 
 | Problem | Plan |
@@ -131,6 +145,12 @@ docker run --rm -p 8761:8761 -e SPRING_PROFILES_ACTIVE=docker \
 
 # Create the VM (needs KVM/libvirt on Linux)
 ./infra/create-vm.sh
+
+# Install k3s in the VM, then use the cluster from the laptop
+./infra/install-k3s.sh
+export KUBECONFIG=~/.kube/cinevision.yaml
+kubectl get nodes
+kubectl get pods -A
 
 # Connect to the VM, start it, shut it down
 ssh -i ~/.ssh/cinevision_vm devops@192.168.122.50
