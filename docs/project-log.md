@@ -27,7 +27,8 @@ Jenkins --kubectl--> VM (our simulated cloud): k3s runs the app
 | `eureka-server` Docker image | Done |
 | VM | Done |
 | k3s on the VM | Done |
-| Jenkins | Next |
+| Jenkins installed | Done |
+| Jenkins accounts and credentials | Next |
 | `eureka-server` goes from push to k3s automatically | To do (main milestone) |
 | PostgreSQL, `movieService`, `api-gateway`, frontend | To do |
 | Real tests, Secrets, health checks, rollback | To do |
@@ -123,6 +124,22 @@ Checks, with a 512 MB memory limit:
 - `devops` and `root` have no password. `devops` logs in with the SSH key, and `sudo -i` gives a root shell.
 - **Why:** a password that does not exist cannot be guessed or leaked.
 
+### 4.7 Jenkins
+
+- `jenkins/Dockerfile` takes the official Jenkins LTS image (2.580.3) and adds the Docker command line, `kubectl` and our plugins (`jenkins/plugins.txt`). Jenkins does not need Maven or JDK 17, because the app is built inside its own Dockerfile.
+- `jenkins/docker-compose.yml` holds all start options, so one command starts Jenkins the same way every time. Its data is kept in a Docker volume and survives restarts.
+
+| Choice | Why |
+| --- | --- |
+| Uses the laptop's network | A normal container cannot reach the VM (see 4.5) |
+| Listens on `127.0.0.1:8080` only | Other machines on the network cannot open it |
+| Agent port closed | We have no separate build machines |
+| Docker socket mounted | Jenkins builds images with the laptop's Docker |
+| SELinux separation off for this container only | SELinux blocked the Docker socket. We tested that this was the cause. SELinux stays on for the rest of the laptop |
+
+- **Risk we accept:** access to the Docker socket is like having root on the laptop. So Jenkins stays private, and it must never build pull requests from forks, because that would run strangers' code.
+- **Checks:** from inside Jenkins we built the `eureka-server` image and listed the cluster's node. The page opens on `localhost`, and not through the laptop's network address.
+
 ## 5. Known problems
 
 | Problem | Plan |
@@ -151,6 +168,10 @@ docker run --rm -p 8761:8761 -e SPRING_PROFILES_ACTIVE=docker \
 export KUBECONFIG=~/.kube/cinevision.yaml
 kubectl get nodes
 kubectl get pods -A
+
+# Start and stop Jenkins, then open http://localhost:8080
+docker compose -f jenkins/docker-compose.yml up -d --build
+docker compose -f jenkins/docker-compose.yml down
 
 # Connect to the VM, start it, shut it down
 ssh -i ~/.ssh/cinevision_vm devops@192.168.122.50
