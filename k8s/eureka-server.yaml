@@ -25,10 +25,17 @@ spec:
           image: docker.io/baatrox/cinevision-eureka-server:IMAGE_TAG
           ports:
             - containerPort: 8761
+          # Login, created by infra/create-secrets.sh
+          envFrom:
+            - secretRef:
+                name: eureka-login
           env:
             - name: SPRING_PROFILES_ACTIVE
               value: docker
             - name: SPRING_ZIPKIN_ENABLED
+              value: "false"
+            # Answer with the current list, not a copy up to 30 seconds old
+            - name: EUREKA_SERVER_USE_READ_ONLY_RESPONSE_CACHE
               value: "false"
           resources:
             requests:

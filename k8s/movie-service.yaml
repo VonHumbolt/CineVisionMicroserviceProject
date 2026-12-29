@@ -1,0 +1,93 @@
+# movieService: the movie API. It needs PostgreSQL and Eureka.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: movie-service
+  namespace: cinevision
+spec:
+  replicas: 1
+  # A new version that is not ready after 3 minutes counts as failed
+  progressDeadlineSeconds: 180
+  selector:
+    matchLabels:
+      app: movie-service
+  template:
+    metadata:
+      labels:
+        app: movie-service
+    spec:
+      enableServiceLinks: false
+      # Wait for what this service needs. Starting too early made the first
+      # connection hang for more than 2 minutes.
+      initContainers:
+        - name: wait-for-postgres
+          image: busybox:1.37
+          command: ["sh", "-c", "until nc -z -w 2 postgres 5432; do sleep 2; done"]
+        - name: wait-for-eureka-server
+          image: busybox:1.37
+          command: ["sh", "-c", "until nc -z -w 2 eureka-server 8761; do sleep 2; done"]
+      containers:
+        - name: movie-service
+          # Jenkins replaces IMAGE_TAG with the Git commit ID
+          image: docker.io/baatrox/cinevision-movie-service:IMAGE_TAG
+          ports:
+            - containerPort: 8080
+          # Passwords, created by infra/create-secrets.sh
+          envFrom:
+            - secretRef:
+                name: eureka-login
+            - secretRef:
+                name: database-login
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: docker
+            - name: SPRING_ZIPKIN_ENABLED
+              value: "false"
+            # Pod names cannot be looked up by other pods, so use the IP
+            - name: EUREKA_INSTANCE_PREFER_IP_ADDRESS
+              value: "true"
+            # Report to Eureka every 5 seconds instead of 30, so that a restarted
+            # Eureka knows this service again quickly
+            - name: EUREKA_INSTANCE_LEASE_RENEWAL_INTERVAL_IN_SECONDS
+              value: "5"
+            # We dropped Redis, so nothing is cached
+            - name: SPRING_CACHE_TYPE
+              value: none
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              memory: 1Gi
+          # Port 8000 has Spring's own health pages. It is not in the Service
+          # below, so other apps do not get to it by name.
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8000
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8000
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8000
+            periodSeconds: 10
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: movie-service
+  namespace: cinevision
+spec:
+  selector:
+    app: movie-service
+  ports:
+    - port: 8080

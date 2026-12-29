@@ -1,5 +1,5 @@
-// Every branch and pull request: test and build the image.
-// Only main: also push the image, deploy it and check it.
+// Every branch and pull request: test and build the images.
+// Only main: also push the images, deploy them and check them.
 pipeline {
     agent any
 
@@ -11,25 +11,30 @@ pipeline {
     }
 
     environment {
-        IMAGE = 'docker.io/baatrox/cinevision-eureka-server'
+        SERVICES = 'eureka-server movie-service api-gateway'
     }
 
     stages {
         stage('Test') {
             steps {
-                // First stage of the Dockerfile: compiles and runs the tests
-                sh 'docker build --target build -f eureka-server/Dockerfile .'
+                // First stage of each Dockerfile: compiles and runs the tests
+                sh '''
+                    for folder in eureka-server movieService api-gateway; do
+                        docker build --target build -f "$folder/Dockerfile" .
+                    done
+                '''
             }
         }
 
-        stage('Build image') {
+        stage('Build images') {
             steps {
-                // GIT_COMMIT is set by Jenkins: we always know which code runs
-                sh 'docker build -f eureka-server/Dockerfile -t "$IMAGE:$GIT_COMMIT" .'
+                // docker-compose.yml lists the images. The tag is the Git
+                // commit ID, so we always know which code runs.
+                sh 'TAG="$GIT_COMMIT" docker compose build $SERVICES'
             }
         }
 
-        stage('Push image') {
+        stage('Push images') {
             when { branch 'main' }
             steps {
                 withCredentials([usernamePassword(credentialsId: 'dockerhub',
@@ -39,7 +44,7 @@ pipeline {
                         export DOCKER_CONFIG="$(mktemp -d)"
                         trap 'rm -rf "$DOCKER_CONFIG"' EXIT
                         echo "$HUB_TOKEN" | docker login -u "$HUB_USER" --password-stdin
-                        docker push "$IMAGE:$GIT_COMMIT"
+                        TAG="$GIT_COMMIT" docker compose push $SERVICES
                     '''
                 }
             }
@@ -50,8 +55,13 @@ pipeline {
             steps {
                 withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
                     sh '''
-                        kubectl apply -f k8s/namespace.yaml
-                        sed "s|IMAGE_TAG|$GIT_COMMIT|" k8s/eureka-server.yaml | kubectl apply -f -
+                        # Stop here if infra/create-secrets.sh was not run yet
+                        kubectl -n cinevision get secret eureka-login database-login
+
+                        kubectl apply -f k8s/namespace.yaml -f k8s/postgres.yaml
+                        for service in $SERVICES; do
+                            sed "s|IMAGE_TAG|$GIT_COMMIT|" "k8s/$service.yaml" | kubectl apply -f -
+                        done
                     '''
                 }
             }
@@ -61,23 +71,42 @@ pipeline {
             when { branch 'main' }
             steps {
                 withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
-                    // 1. Wait until the new version is ready
-                    sh 'kubectl -n cinevision rollout status deployment/eureka-server --timeout=180s'
-                    // 2. Smoke test: it must answer, and must ask for a login (401)
+                    // 1. Wait until every new version is ready
                     sh '''
-                        kubectl -n cinevision exec deployment/eureka-server -- \
-                            wget -S -T 10 -O /dev/null http://eureka-server:8761/ 2>&1 | grep "401"
+                        for service in $SERVICES; do
+                            kubectl -n cinevision rollout status "deployment/$service" --timeout=200s
+                        done
+                    '''
+                    // 2. Smoke test: ask the gateway for the movies. This uses
+                    //    every part: gateway, Eureka, movieService, PostgreSQL.
+                    //    Services need a moment to find each other, so retry.
+                    sh '''
+                        for attempt in $(seq 24); do
+                            if kubectl -n cinevision exec deployment/api-gateway -- \
+                                wget -q -T 10 -O - http://api-gateway:8080/api/movie/movies/displayingMovies
+                            then
+                                exit 0
+                            fi
+                            sleep 5
+                        done
+                        exit 1
                     '''
                 }
             }
             post {
                 failure {
-                    // The new version is bad: go back to the previous one
+                    // Something is wrong: put all services back to the previous
+                    // version. "|| true": a service deployed for the first time
+                    // has no previous version, but the others must still go back.
                     withCredentials([file(credentialsId: 'kubeconfig', variable: 'KUBECONFIG')]) {
                         sh '''
                             kubectl -n cinevision get pods
-                            kubectl -n cinevision rollout undo deployment/eureka-server
-                            kubectl -n cinevision rollout status deployment/eureka-server --timeout=180s
+                            for service in $SERVICES; do
+                                kubectl -n cinevision rollout undo "deployment/$service" || true
+                            done
+                            for service in $SERVICES; do
+                                kubectl -n cinevision rollout status "deployment/$service" --timeout=200s || true
+                            done
                         '''
                     }
                 }

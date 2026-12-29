@@ -1,0 +1,81 @@
+# api-gateway: the single entrance to the API. It asks Eureka where to go.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-gateway
+  namespace: cinevision
+spec:
+  replicas: 1
+  # A new version that is not ready after 3 minutes counts as failed
+  progressDeadlineSeconds: 180
+  selector:
+    matchLabels:
+      app: api-gateway
+  template:
+    metadata:
+      labels:
+        app: api-gateway
+    spec:
+      enableServiceLinks: false
+      # Wait for what this service needs. Starting too early made the first
+      # connection hang for more than 2 minutes.
+      initContainers:
+        - name: wait-for-eureka-server
+          image: busybox:1.37
+          command: ["sh", "-c", "until nc -z -w 2 eureka-server 8761; do sleep 2; done"]
+      containers:
+        - name: api-gateway
+          # Jenkins replaces IMAGE_TAG with the Git commit ID
+          image: docker.io/baatrox/cinevision-api-gateway:IMAGE_TAG
+          ports:
+            - containerPort: 8080
+          # Passwords, created by infra/create-secrets.sh
+          envFrom:
+            - secretRef:
+                name: eureka-login
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: docker
+            - name: SPRING_ZIPKIN_ENABLED
+              value: "false"
+            # Pod names cannot be looked up by other pods, so use the IP
+            - name: EUREKA_INSTANCE_PREFER_IP_ADDRESS
+              value: "true"
+            # Notice new addresses within seconds, not after 30 or more
+            - name: EUREKA_CLIENT_REGISTRY_FETCH_INTERVAL_SECONDS
+              value: "5"
+            - name: SPRING_CLOUD_LOADBALANCER_CACHE_TTL
+              value: 5s
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              memory: 768Mi
+          startupProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            periodSeconds: 10
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-gateway
+  namespace: cinevision
+spec:
+  selector:
+    app: api-gateway
+  ports:
+    - port: 8080

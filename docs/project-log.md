@@ -31,8 +31,8 @@ Jenkins --kubectl--> VM (our simulated cloud): k3s runs the app
 | Jenkins accounts and credentials | Done |
 | `eureka-server` goes from push to k3s automatically | Done on 29 Dec (main milestone) |
 | PostgreSQL, `movieService` and `api-gateway` with Docker Compose | Done |
-| The same three on k3s, with a Kubernetes Secret | Next |
-| Frontend | To do |
+| The same three on k3s, with Kubernetes Secrets | Tested in a separate namespace, goes live with the next merge |
+| Frontend | Next |
 | Real tests | To do |
 | Report and demo | To do |
 
@@ -195,11 +195,35 @@ What we learned on the way:
 - **Kafka is missing on purpose:** `movieService` logs warnings while it starts, and then works.
 - **Checks:** through the gateway we got 4 movies in cinemas, 2 coming soon and 3 categories. `movieService` reports itself and its database as healthy. Its internal status pages are not reachable through the gateway.
 
+### 4.11 Backend on k3s
+
+| Part | Kubernetes object | Why |
+| --- | --- | --- |
+| PostgreSQL | StatefulSet with a 2 GB disk | Made for apps that keep data: the pod gets the same disk back |
+| `eureka-server`, `movieService`, `api-gateway` | Deployment | They keep no data, so Kubernetes can replace them freely |
+| Passwords | Two Secrets: `eureka-login` and `database-login` | Each service gets only the passwords it needs |
+
+- **Secrets:** `infra/create-secrets.sh` creates random passwords directly in the cluster. They are in no file and not in Git. Jenkins stops before deploying if they are missing.
+- **One list of images:** Jenkins builds and pushes with `docker compose`, using the same `docker-compose.yml` as we do by hand.
+- **Smoke test:** Jenkins asks the gateway for the movies. This uses the gateway, Eureka, `movieService` and PostgreSQL in one request.
+- **Rollback:** if the check fails, all three services go back together, because they were released together.
+
+**Problems we found and fixed while testing:**
+
+| Problem | Cause | Fix |
+| --- | --- | --- |
+| The gateway needed 148 seconds to start and was restarted | It called Eureka before Eureka was listening, and that connection hung for 135 seconds | Init containers wait until the needed services answer |
+| `movieService` needed 56 seconds to start | Part of that was a 30-second wait for Kafka, which we dropped | Stop looking after 3 seconds |
+| After a rollback the movies stayed away for 73 seconds | The restarted Eureka had an empty list, and the services report only every 30 seconds | Report and refresh every 5 seconds: 42 seconds |
+
+**Checks in a test namespace:** a fresh start took 42 seconds. The movies survived a restart of the database. A broken `movieService` version never received traffic, and the rollback removed it. The whole cluster used about 1.9 GB of memory.
+
 ## 5. Known problems
 
 | Problem | Plan |
 | --- | --- |
-| `eureka-server` now needs its login as environment variables, but its Kubernetes file does not set them yet | Create the Kubernetes Secret and use it in the file before merging this change |
+| During an update or rollback, some requests fail for a few seconds at a time, for up to about 40 seconds | Accepted. One copy of each service runs, and new addresses take a moment to spread through Eureka |
+| When a service cannot reach Eureka, its log shows the Eureka address including the password | Accepted, the logs are only visible inside the cluster. Do not paste such logs in public |
 | Other passwords and keys were committed in the past | Use new values. The old ones stay visible in Git history |
 | Maven reports "Tests run: 0": the placeholder tests use JUnit 4, but Maven runs JUnit 5 | Write at least one real test |
 | Frontend: fixed `localhost:8080` address, lint warnings that fail the Jenkins build, broken test | Fix before building its image |
@@ -230,6 +254,11 @@ docker compose down
 export KUBECONFIG=~/.kube/cinevision.yaml
 kubectl get nodes
 kubectl get pods -A
+
+# Create the passwords in the cluster (once), and load the sample movies
+./infra/create-secrets.sh
+kubectl -n cinevision exec -i postgres-0 -- \
+  psql -U postgres -d cine_vision < db/seed.sql
 
 # Start and stop Jenkins, then open http://localhost:8080
 docker compose -f jenkins/docker-compose.yml up -d --build
