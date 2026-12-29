@@ -1,85 +1,66 @@
-version: '3'
+# Runs the app on one machine, for testing without Kubernetes.
+#   1. Copy .env.example to .env and set the passwords
+#   2. docker compose up -d --build
+#   3. Load the sample movies (see db/seed.sql)
+name: cinevision
+
 services:
   postgres:
-    container_name: postgres
-    image: postgres
+    image: postgres:17-alpine
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: 12345
       POSTGRES_DB: cine_vision
-      PG_DATA: /data/postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
     volumes:
-      - postgres:/data/postgres
-    ports:
-      - "5432:5432"
-    networks:
-      - postgres
-    restart: unless-stopped
-  mongodb:
-    container_name: mongodb
-    image: mongo
-    ports:
-      - "27017:27017"
-    volumes:
-      - data:/data/db
-    environment:
-      - MONGO_INITDB_ROOT_USERNAME=rootuser
-      - MONGO_INITDB_ROOT_PASSWORD=rootpass
-  mongo-express:
-    container_name: mongo-express
-    image: mongo-express
-    restart: always
-    ports:
-      - "8091:8081"
-    environment:
-      - ME_CONFIG_MONGODB_ADMINUSERNAME=rootuser
-      - ME_CONFIG_MONGODB_ADMINPASSWORD=rootpass
-      - ME_CONFIG_MONGODB_SERVER=mongodb
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d cine_vision"]
+      interval: 3s
+      retries: 20
 
-  zookeeper:
-    container_name: zookeeper
-    image: wurstmeister/zookeeper
-    ports:
-      - "2181:2181"
-  kafka:
-    container_name: kafka
-    image: wurstmeister/kafka
-    ports:
-      - "9092:9092"
+  eureka-server:
+    build:
+      context: .
+      dockerfile: eureka-server/Dockerfile
     environment:
-      KAFKA_ADVERTISED_HOST_NAME: localhost
-      KAFKA_ZOOKEEPER_CONNECT: 'zookeeper:2181'
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_ZIPKIN_ENABLED: "false"
+      EUREKA_USER: ${EUREKA_USER}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD}
 
+  movie-service:
+    build:
+      context: .
+      dockerfile: movieService/Dockerfile
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_ZIPKIN_ENABLED: "false"
+      # We dropped Redis, so nothing is cached
+      SPRING_CACHE_TYPE: none
+      EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+      EUREKA_USER: ${EUREKA_USER}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD}
+      DB_PASSWORD: ${DB_PASSWORD}
     depends_on:
-      - zookeeper
+      postgres:
+        condition: service_healthy
+      eureka-server:
+        condition: service_started
 
-  keycloak:
-    container_name: keycloak
-    image: quay.io/keycloak/keycloak:18.0.2
+  api-gateway:
+    build:
+      context: .
+      dockerfile: api-gateway/Dockerfile
     environment:
-      - KEYCLOAK_ADMIN=admin
-      - KEYCLOAK_ADMIN_PASSWORD=admin
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_ZIPKIN_ENABLED: "false"
+      EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+      EUREKA_USER: ${EUREKA_USER}
+      EUREKA_PASSWORD: ${EUREKA_PASSWORD}
     ports:
-      - "8181:8080"
-    command:
-      - start-dev
-  zipkin:
-    container_name: zipkin
-    image: openzipkin/zipkin
-    ports:
-      - "9411:9411"
+      # 8080 on the laptop is used by Jenkins
+      - "127.0.0.1:8081:8080"
+    depends_on:
+      - eureka-server
 
-  redis:
-    container_name: redis
-    image: redis
-    ports:
-      - "6379:6379"
-
-networks:
-  postgres:
-    driver: bridge
-#  default:
-#    name: mongodb_network
 volumes:
-  postgres:
-  data:
+  postgres_data:

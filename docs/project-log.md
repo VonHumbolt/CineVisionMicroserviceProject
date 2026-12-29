@@ -28,11 +28,12 @@ Jenkins --kubectl--> VM (our simulated cloud): k3s runs the app
 | VM | Done |
 | k3s on the VM | Done |
 | Jenkins installed | Done |
-| `Jenkinsfile` and Kubernetes files for `eureka-server` | Written, commands tested by hand |
-| Jenkins accounts, credentials and first run | Next |
-| `eureka-server` goes from push to k3s automatically | To do (main milestone) |
-| PostgreSQL, `movieService`, `api-gateway`, frontend | To do |
-| Real tests, Secrets, health checks, rollback | To do |
+| Jenkins accounts and credentials | Done |
+| `eureka-server` goes from push to k3s automatically | Done on 29 Dec (main milestone) |
+| PostgreSQL, `movieService` and `api-gateway` with Docker Compose | Done |
+| The same three on k3s, with a Kubernetes Secret | Next |
+| Frontend | To do |
+| Real tests | To do |
 | Report and demo | To do |
 
 ## 3. Decisions
@@ -168,11 +169,37 @@ The `Jenkinsfile` in the repository describes the pipeline:
 - A rollback changes the cluster, not Git. `main` still has the broken code, so it must be fixed or reverted.
 - The very first deployment has no previous version to go back to.
 
+### 4.9 First automatic deployment
+
+Pull request #1 was the first test of the whole route. After the merge, Jenkins pushed the image to Docker Hub, deployed it to k3s and passed the smoke test, without any manual step.
+
+What we learned on the way:
+
+- **Credential IDs:** Jenkins gives a credential a random ID if the ID field is empty, and it cannot be changed later. The pipeline looks for `dockerhub` and `kubeconfig`, so we created those two again.
+- **GitHub token:** Jenkins needs the permission "Commit statuses: Read and write" to show pass or fail on a pull request.
+- **Pull requests from forks are switched off** in the Jenkins job, so strangers' code never runs on the laptop.
+
+### 4.10 Backend with Docker Compose
+
+`docker-compose.yml` now starts our app instead of the old tools: PostgreSQL, `eureka-server`, `movieService` and `api-gateway`. It is for testing on one machine. Kubernetes stays the real target.
+
+| Decision | Why |
+| --- | --- |
+| Passwords come from environment variables | New values never enter Git. Locally they are in `.env`, which Git ignores. `.env.example` shows what to fill in |
+| No cache | We dropped Redis. An in-memory cache could remember an empty movie list from before the sample data was loaded |
+| Services register with their IP address | Other containers cannot always find each other by container name |
+| PostgreSQL pinned to version 17 | An untagged image could change its version by itself |
+| Blender open movies as sample data | Real movies with free licences |
+
+- **Sample data:** `db/seed.sql`. A movie only appears if it has a category, a director and an image. The script does nothing if there are movies already.
+- **Kafka is missing on purpose:** `movieService` logs warnings while it starts, and then works.
+- **Checks:** through the gateway we got 4 movies in cinemas, 2 coming soon and 3 categories. `movieService` reports itself and its database as healthy. Its internal status pages are not reachable through the gateway.
+
 ## 5. Known problems
 
 | Problem | Plan |
 | --- | --- |
-| The Eureka username and password are written in `SecurityConfig.java` | Read them from environment variables, filled by a Kubernetes Secret |
+| `eureka-server` now needs its login as environment variables, but its Kubernetes file does not set them yet | Create the Kubernetes Secret and use it in the file before merging this change |
 | Other passwords and keys were committed in the past | Use new values. The old ones stay visible in Git history |
 | Maven reports "Tests run: 0": the placeholder tests use JUnit 4, but Maven runs JUnit 5 | Write at least one real test |
 | Frontend: fixed `localhost:8080` address, lint warnings that fail the Jenkins build, broken test | Fix before building its image |
@@ -186,7 +213,14 @@ Run them from the repository root.
 # Build and run the eureka-server image, then open http://localhost:8761
 docker build -f eureka-server/Dockerfile -t cinevision-eureka-server .
 docker run --rm -p 8761:8761 -e SPRING_PROFILES_ACTIVE=docker \
-  -e SPRING_ZIPKIN_ENABLED=false cinevision-eureka-server
+  -e SPRING_ZIPKIN_ENABLED=false -e EUREKA_USER=eureka \
+  -e EUREKA_PASSWORD=choose-one cinevision-eureka-server
+
+# Run the backend on one machine (first copy .env.example to .env and edit it)
+docker compose up -d --build
+docker compose exec -T postgres psql -U postgres -d cine_vision < db/seed.sql
+curl http://localhost:8081/api/movie/movies/displayingMovies
+docker compose down
 
 # Create the VM (needs KVM/libvirt on Linux)
 ./infra/create-vm.sh
